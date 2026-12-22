@@ -1,7 +1,6 @@
 package session
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +27,19 @@ type run struct {
 	id       string
 	req      StartRequest
 	settings settings.Settings
+	// kind is the current feature (a Kind): req.Kind until a Switch
+	// changes it (switch.go). kindFixed: recognition ended, the feature
+	// stays (guarded by m.mu); box: the session's Rewrite is the input
+	// box's, req.Box at Start, then whether a Switch went to Rewrite
+	// (guarded by m.mu).
+	kind      atomic.Value
+	kindFixed bool
+	box       bool
+	// selDone and listened are the selection read beside the recording
+	// (Rewrite's, a task's, or one a Switch to Rewrite began) and the
+	// channel that tells it the recording ended; nil: none (guarded by m.mu).
+	selDone  chan string
+	listened chan struct{}
 
 	ctx       context.Context // the session's: cancelled by Cancel and at the end
 	cancel    context.CancelFunc
@@ -225,11 +237,14 @@ func (r *run) selectionSource() proto.App {
 // Rewrite with a selector (a Rewrite follow-up too: the user may have
 // selected more text since, #3816), and a task, which takes it along as
 // its context; not a try, in an app that is not VoxtNew.
-func (r *run) canSelect() bool {
+func (r *run) canSelect() bool { return r.canSelectFor(r.req.Kind) }
+
+// canSelectFor is canSelect for a session of feature kind.
+func (r *run) canSelectFor(kind Kind) bool {
 	cfg := r.m.cfg
 	t := r.selectionSource()
 	return cfg.Select != nil && !r.req.Try && t.PID != 0 && (cfg.Self == 0 || t.PID != cfg.Self) &&
-		(r.req.Kind == store.KindTranslate || r.req.Kind == store.KindRewrite || r.req.Task)
+		(kind == store.KindTranslate || kind == store.KindRewrite || r.req.Task)
 }
 
 // main is the session's goroutine: the selection, recording,
@@ -270,8 +285,6 @@ func (r *run) main() {
 		}
 		return
 	}
-	var selDone chan string
-	var listened chan struct{}
 	switch {
 	case selTranslate:
 		sel := r.readSelection(nil)
@@ -285,11 +298,20 @@ func (r *run) main() {
 			}
 			return
 		}
-		// No selection: Translate hears the text, with a speech model.
+		// No selection: Translate hears the text, with a speech model. A
+		// Switch to Rewrite takes this reading as its own (none).
+		none := make(chan string, 1)
+		none <- ""
+		r.m.mu.Lock()
+		r.selDone = none
+		r.m.mu.Unlock()
 		r.resolve(true)
 		r.m.update(r, func(s *Snapshot) { s.State = Recording })
 	case kind == store.KindRewrite && r.canSelect():
-		selDone, listened = make(chan string, 1), make(chan struct{})
+		selDone, listened := make(chan string, 1), make(chan struct{})
+		r.m.mu.Lock()
+		r.selDone, r.listened = selDone, listened
+		r.m.mu.Unlock()
 		go func() {
 			r.readClipboardImage() // first: reading the selection may ⌘C over the clipboard
 			if !r.req.Box {
@@ -303,10 +325,14 @@ func (r *run) main() {
 			selDone <- sel
 		}()
 	case r.req.Task && r.canSelect():
-		selDone, listened = r.taskSelection() // run_selection.go
+		selDone, listened := r.taskSelection() // run_selection.go
+		r.m.mu.Lock()
+		r.selDone, r.listened = selDone, listened
+		r.m.mu.Unlock()
 	}
 
 	raw, ok := r.listen()
+	kind, selDone, listened := r.fixKind() // switch.go: a Switch may have changed the feature
 	if listened != nil {
 		close(listened)
 	}
@@ -316,12 +342,20 @@ func (r *run) main() {
 	if r.init.split && !r.awaitTranscribeData() {
 		return
 	}
+	var sel string
+	if kind != store.KindTranslate || kind != r.req.Kind {
+		// A task's selection is in the snapshot before it ends; a Switch
+		// waits for the read its first feature began before it drops it.
+		if sel, ok = r.awaitSelection(selDone); !ok {
+			return
+		}
+	}
+	if kind != r.req.Kind && !r.adoptKind(kind) {
+		return
+	}
 	text := r.spoken(raw)
 	switch kind {
 	case store.KindTranscribe:
-		if _, ok := r.awaitSelection(selDone); !ok { // a task's is in the snapshot before it ends
-			return
-		}
 		if !r.insertSnippet(text) {
 			if r.init.split && !r.awaitCleanupReadiness() {
 				if r.ctx.Err() != nil || r.cancelled.Load() {
@@ -335,10 +369,6 @@ func (r *run) main() {
 	case store.KindTranslate:
 		r.write(text, "")
 	case store.KindRewrite:
-		sel, ok := r.awaitSelection(selDone)
-		if !ok {
-			return
-		}
 		r.write(text, sel)
 	}
 }
@@ -371,7 +401,7 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		dres.Reason = o.card
 		r.m.update(r, func(s *Snapshot) { s.Result, s.Card = result, true })
 	default:
-		if r.req.Kind == store.KindTranscribe {
+		if r.kindNow() == store.KindTranscribe {
 			if !r.m.beginTranscribeDelivery(r, result) {
 				// Cancellation or loss of the current session slot must not
 				// insert this result into another session's target.
@@ -415,7 +445,7 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 	snap := r.m.snapshot(r)
 	total := r.now().Sub(snap.StartedAt)
 	var highlights []dict.Span
-	if r.req.Kind == store.KindTranscribe && r.settings.Dictionary.Enabled {
+	if r.kindNow() == store.KindTranscribe && r.settings.Dictionary.Enabled {
 		highlights = dict.HighlightSpans(result, r.terms)
 	}
 	r.m.end(r, st, func(s *Snapshot) {
@@ -430,7 +460,7 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		// forced card, an unsaved note, Rewrite's follow-ups) or the
 		// feature's card is on; else the app copies it and says so.
 		s.Card = result != "" && !r.req.Try && !r.req.Task && !dres.Inserted && !noted &&
-			(o.card != "" || r.req.Note || r.req.Kind == store.KindRewrite || r.settings.Features.ShowsCard(string(r.req.Kind)))
+			(o.card != "" || r.req.Note || r.kindNow() == store.KindRewrite || r.settings.Features.ShowsCard(string(r.kindNow())))
 		s.Delivery = dres.Reason
 		s.Timings.Deliver, s.Timings.Total = dres.Elapsed, total
 	}, func(s Snapshot) { r.keep(s, store.StatusDone) })
@@ -515,78 +545,6 @@ func (r *run) saveNote(text string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return r.m.cfg.Notes.Put(ctx, store.Note{ID: r.id, Text: text, CreatedAt: r.m.snapshot(r).StartedAt, AppName: r.req.Target.Name})
-}
-
-// keep writes the history entry of an ended session (and its recording),
-// when inHistory says so.
-func (r *run) keep(s Snapshot, status store.Status) {
-	cfg := r.m.cfg
-	if !r.inHistory(status) {
-		return
-	}
-	e := store.Entry{
-		ID: r.id, Kind: r.req.Kind, CreatedAt: s.StartedAt, Status: status, Conversation: cmp.Or(r.req.Conversation, r.id), Replaces: r.req.Replaces,
-		AppBundle: s.Target.BundleID, AppName: s.Target.Name,
-		RawText: s.Raw, Result: s.Result, Title: s.Title, SourceText: s.Selection, TypedText: s.Typed, TargetLang: s.TargetLanguage,
-		ASRProvider: s.ASR.ID, ASRModel: s.ASR.Model, LLMProvider: s.LLM.ID, LLMModel: s.LLM.Model,
-		AudioMS: s.Timings.Audio.Milliseconds(), SentMS: s.Timings.Sent.Milliseconds(), ASRMS: s.Timings.ASR.Milliseconds(), LLMMS: s.Timings.LLM.Milliseconds(),
-		TotalMS: s.Timings.Total.Milliseconds(), DSP: s.DSP, GainDB: s.GainDB,
-	}
-	if r.req.Kind == store.KindRewrite {
-		e.PromptText, e.RawText = s.Raw, "" // the spoken instruction
-	}
-	if !r.usedLLM.Load() {
-		e.LLMProvider, e.LLMModel = "", ""
-	}
-	if r.req.Text != nil || s.Timings.Audio == 0 {
-		e.ASRProvider, e.ASRModel = "", "" // nothing was recognised
-	}
-	if m, ok := r.knownScene(); ok {
-		e.URLHost = m.Host
-		if m.Matched() {
-			e.RuleID, e.RuleName, e.RuleSource = m.Group.ID, m.Group.Name, string(m.Source)
-		}
-	}
-	switch {
-	case s.Inserted:
-		e.Delivery = "insert"
-		if to := s.Landing.App; to.PID != 0 && to.PID != s.Target.PID {
-			e.InsertedBundle, e.InsertedName = to.BundleID, to.Name // where it went; the app and the rule stay the start app's
-		}
-	case s.Card:
-		e.Delivery = "card"
-	}
-	if s.Problem != nil && s.Problem.Err != nil {
-		e.Error = s.Problem.Err.Error()
-	}
-	if s.Recording {
-		name := r.id + ".wav"
-		if err := r.pcm.saveWAV(cfg.History.AudioDir(), name); err != nil {
-			r.logf("warning", "keeping the recording: %v", err)
-		} else {
-			e.Audio = name
-			if !r.settings.Privacy.KeepAudio {
-				e.AudioUntil = r.now().Add(cfg.AudioRetention)
-				r.logf("info", "the recording is kept until %s, for Retry", e.AudioUntil.Format(time.DateTime))
-			}
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := cfg.History.Put(ctx, e); err != nil {
-		r.logf("error", "history: %v", err)
-	}
-}
-
-// inHistory reports whether the session's history entry is written: not
-// for a try, nor for a note saved from its recognition (the Notes page
-// keeps it). A note whose recognition failed, or that was cancelled,
-// keeps its entry and recording, as a dictation does.
-func (r *run) inHistory(status store.Status) bool {
-	if r.req.Try || r.m.cfg.History == nil || !r.settings.Privacy.KeepHistory {
-		return false
-	}
-	return !(r.req.Note && status == store.StatusDone && !r.recognitionFailed)
 }
 
 func isHelperErr(err error) bool { return errors.Is(err, core.ErrHelper) }

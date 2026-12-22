@@ -320,7 +320,10 @@ public struct HotkeyRecognizer: Sendable {
 
     /// Sets the config. Changing only the timings or "active" keeps a
     /// chord in progress (Go flips active as a session starts, while the
-    /// key that started it may still be down).
+    /// key that started it may still be down). Changing the bindings drops
+    /// it, except a long press that fired whose binding stays: Go adds
+    /// bindings as the session it started begins (Return, Tab), and the
+    /// release must still stop that session.
     /// Applies c, unless c is older than the configuration in effect
     /// (its generation is smaller): requests land out of order, and the
     /// last state the app sent must win, not the last to arrive.
@@ -329,7 +332,20 @@ public struct HotkeyRecognizer: Sendable {
         if c.generation < config.generation { return false }
         let same = c.bindings == config.bindings
         config = c
-        if !same { reset() }
+        if !same {
+            let held = longPressFired.flatMap { fired in c.bindings.first { $0.id == fired.id } }
+            let start = chordStart, chord = chordMax
+            let keysHeld = keyLongFired.compactMapValues { fired in c.bindings.first { $0.id == fired.id } }
+            let keysDown = keyDownAt.filter { keysHeld[$0.key] != nil }
+            reset()
+            if let held {
+                longPressFired = held
+                chordStart = start
+                chordMax = chord
+            }
+            keyLongFired = keysHeld
+            keyDownAt = keysDown
+        }
         return true
     }
 

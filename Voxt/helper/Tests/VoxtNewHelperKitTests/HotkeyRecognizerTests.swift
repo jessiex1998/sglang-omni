@@ -113,6 +113,34 @@ final class HotkeyRecognizerTests: XCTestCase {
         XCTAssertEqual(r.handle(.flagsChanged(keyCode: 54, flags: 0, t: 2000)).events.map(\.phase), [.up])
     }
 
+    /// Go adds bindings as the session a long press started begins (Return
+    /// finishing, Tab switching): the release still fires the long press's
+    /// up. A long press whose binding went away is dropped, as before.
+    func testLongPressSurvivesNewBindings() {
+        let ptt = Binding(id: "transcribe/0", modifiers: [.command: .right], behavior: .longPress)
+        let tab = Binding(id: "mode.next/1", modifiers: [:], key: 48, behavior: .tap)
+        var r = HotkeyRecognizer(config: HotkeyConfig(bindings: [ptt], longPressMs: 300, generation: 1))
+        _ = r.handle(.flagsChanged(keyCode: 54, flags: rcmd, t: 0))
+        XCTAssertEqual(r.tick(now: 300).map(\.phase), [.down])
+        XCTAssertTrue(r.configure(HotkeyConfig(bindings: [ptt, tab], longPressMs: 300, active: true, generation: 2)))
+        let up = r.handle(.flagsChanged(keyCode: 54, flags: 0, t: 2000)).events
+        XCTAssertEqual(up.map(\.binding), ["transcribe/0"])
+        XCTAssertEqual(up.map(\.phase), [.up])
+
+        var gone = HotkeyRecognizer(config: HotkeyConfig(bindings: [ptt], longPressMs: 300, generation: 1))
+        _ = gone.handle(.flagsChanged(keyCode: 54, flags: rcmd, t: 0))
+        XCTAssertEqual(gone.tick(now: 300).map(\.phase), [.down])
+        XCTAssertTrue(gone.configure(HotkeyConfig(bindings: [tab], longPressMs: 300, generation: 2)))
+        XCTAssertEqual(gone.handle(.flagsChanged(keyCode: 54, flags: 0, t: 2000)).events.map(\.phase), [])
+
+        // A key long press (F6 held) keeps its up the same way.
+        let f6 = Binding(id: "rewrite/0", modifiers: [:], key: 97, behavior: .longPress)
+        var key = HotkeyRecognizer(config: HotkeyConfig(bindings: [f6], generation: 1))
+        XCTAssertEqual(key.handle(.keyDown(keyCode: 97, flags: 0, isRepeat: false, t: 0)).events.map(\.phase), [.down])
+        XCTAssertTrue(key.configure(HotkeyConfig(bindings: [f6, tab], active: true, generation: 2)))
+        XCTAssertEqual(key.handle(.keyUp(keyCode: 97, flags: 0, t: 900)).events.map(\.phase), [.up])
+    }
+
     func testLeftCommandIsNotRightCommand() {
         let c = HotkeyConfig(bindings: [Binding(id: "rc", modifiers: [.command: .right], behavior: .tap)])
         XCTAssertEqual(run(c, [(0, 55, lcmd), (60, 55, 0)]), [])

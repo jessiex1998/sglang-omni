@@ -118,7 +118,11 @@ type sessionState struct {
 	hotkeyStatusSequence    uint64
 	hotkeyCardIdentity      string
 	hotkeyCardGeneration    uint64
-	carbon                  []string
+	// hotkeyModeIdentity and hotkeyModeGeneration number the sessions Tab
+	// switches (session_switch.go).
+	hotkeyModeIdentity   string
+	hotkeyModeGeneration uint64
+	carbon               []string
 	// hotkeyGen numbers the hotkey.configure requests sent (1 on the
 	// first). The helper applies only a newer one and reports it on the
 	// events it decides under it; hotkeyFired drops the rest.
@@ -319,7 +323,8 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	if s.State.Ended() && !was.State.Ended() {
 		a.sessionEnded(s)
 	}
-	if s.State.Live() != was.State.Live() || (s.State == session.Recording) != (was.State == session.Recording) {
+	if s.State.Live() != was.State.Live() || (s.State == session.Recording) != (was.State == session.Recording) ||
+		(s.State == session.Recognizing) != (was.State == session.Recognizing) || s.Kind != was.Kind {
 		a.syncHotkeys()
 	}
 	for _, fn := range a.afterSession { // events.go: the menu bar, the overlay

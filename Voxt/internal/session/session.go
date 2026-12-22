@@ -152,10 +152,17 @@ const Bars = 16
 // Snapshot is a session as the UI sees it: a copy, published at each
 // change (Config.OnChange) with an increasing Rev.
 type Snapshot struct {
-	Rev   uint64
-	ID    string
-	Kind  Kind
-	State State
+	Rev  uint64
+	ID   string
+	Kind Kind
+	// StartKind is the feature the shortcut started; Kind is the current
+	// one, which Manager.Switch changes while the session records.
+	StartKind Kind
+	// Switchable: Manager.Switch may change Kind while the session
+	// records or its speech is recognised (not a try, a note, a task, a
+	// retry nor a follow-up).
+	Switchable bool
+	State      State
 	// Try: started from a page's Try area, the result stays there.
 	Try bool
 	// Note: started by the note shortcut (StartRequest.Note); the result

@@ -121,7 +121,7 @@ func (r *run) glossary() []compose.Term {
 }
 
 func (r *run) typedOnly() bool {
-	if !r.req.Box || r.m.cfg.BoxInput == nil {
+	if !r.boxed() || r.m.cfg.BoxInput == nil {
 		return false
 	}
 	typed, _, err := r.m.cfg.BoxInput(r.ctx)

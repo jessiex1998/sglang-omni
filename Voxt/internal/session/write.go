@@ -31,7 +31,7 @@ func (r *run) writeInput(raw, selection string) compose.Input {
 		MainLanguage: MainLanguage(r.settings, r.m.cfg.Locale()), OtherLanguages: r.settings.General.OtherLanguages,
 		Glossary: r.glossary(), Dictionary: PromptDictionary(r.settings), Scene: r.composeScene(), // the group decides whether it applies to the feature (appctx)
 	}
-	switch r.req.Kind {
+	switch r.kindNow() {
 	case store.KindTranslate:
 		f := r.settings.Features.Translate
 		in.Task, in.TaskPrompt, in.TargetLanguage = compose.Translate, f.Prompt, r.target
@@ -69,7 +69,8 @@ func (r *run) writeInput(raw, selection string) compose.Input {
 // try again.
 func (r *run) write(raw, selection string) {
 	cfg := r.m.cfg
-	kind := r.req.Kind
+	kind := r.kindNow()
+	boxed := r.boxed()
 	if kind == store.KindRewrite {
 		// The box's own text and pictures, as they are now (the user
 		// typed and pasted while it recorded). They win over the
@@ -77,7 +78,7 @@ func (r *run) write(raw, selection string) {
 		// leaves to today's rule — the window's is shot only now, so
 		// that one that will not be sent is never taken.
 		readBox := func(reviewed bool) bool {
-			if !r.req.Box || cfg.BoxInput == nil {
+			if !boxed || cfg.BoxInput == nil {
 				return true
 			}
 			typed, images, err := cfg.BoxInput(r.ctx)
@@ -107,7 +108,7 @@ func (r *run) write(raw, selection string) {
 			return
 		}
 		automaticImageSuppressed := false
-		if r.req.Box && cfg.BoxAutoSuppressed != nil {
+		if boxed && cfg.BoxAutoSuppressed != nil {
 			selectionSuppressed, imageSuppressed := cfg.BoxAutoSuppressed()
 			if selectionSuppressed {
 				selection = ""
@@ -117,7 +118,7 @@ func (r *run) write(raw, selection string) {
 				r.clip, r.shot = nil, nil
 			}
 		}
-		if r.req.Box && r.req.Text != nil && len(r.req.Images) == 0 && r.clip == nil && !automaticImageSuppressed {
+		if boxed && r.req.Text != nil && len(r.req.Images) == 0 && r.clip == nil && !automaticImageSuppressed {
 			// A send again (Text) with no pictures of its own keeps
 			// today's rule: the clipboard's picture, else the window's.
 			r.readClipboardImage()
@@ -125,7 +126,7 @@ func (r *run) write(raw, selection string) {
 		}
 		if !automaticImageSuppressed {
 			r.shootWindow()
-			if r.req.Box && r.shot != nil && r.svc.LLM != nil && cfg.BoxReview != nil {
+			if boxed && r.shot != nil && r.svc.LLM != nil && cfg.BoxReview != nil {
 				if jpeg := r.shot(); jpeg != nil {
 					r.previewImage("window", jpeg)
 					if err := cfg.BoxReview(r.ctx); err != nil {
@@ -330,7 +331,7 @@ func (r *run) swapFallback(err error) bool {
 		}
 		failed, fallback = r.svc.LLMInfo, r.svc.FallbackInfo
 		r.svc.LLM, r.svc.LLMInfo, r.svc.Fallback = r.svc.Fallback, fallback, nil
-		if r.req.Kind == store.KindTranscribe {
+		if r.kindNow() == store.KindTranscribe {
 			r.cleanupAttempt++
 		}
 		s.LLM, s.Draft, s.Title = fallback, "", ""

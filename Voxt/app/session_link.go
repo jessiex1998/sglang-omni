@@ -152,6 +152,9 @@ type answerCard struct {
 	title      string // Rewrite's answer title ("" for none)
 	target     proto.App
 	taskField  string
+	replace    bool // Insert goes over the selection made in target: its label says Replace (Snapshot.Replace)
+	overAt     *proto.TextRange
+	readOnly   bool   // the selection takes no text: the card's r copies (Snapshot.ReadOnly)
 	inserting  bool   // Insert pastes: the card is hidden meanwhile (Voxt's)
 	msg        string // a line under the text: why Insert, or another language, did not work
 	// why says why the result is in the card and not in place (Insert's

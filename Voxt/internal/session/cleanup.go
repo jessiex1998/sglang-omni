@@ -239,6 +239,19 @@ func (r *run) transcribeOpts() finishOpts {
 	if r.settings.Features.Transcribe.ShowCard {
 		o.card = deliver.ReasonCard
 	}
+	// A selection in the field: the words replace it once confirmed.
+	editable, readOnly := r.selectedAtStart()
+	switch {
+	case editable:
+		o.replace, o.over, o.overAt = true, r.overText(), r.startRange()
+	case readOnly:
+		// Text selected on a page: nothing to replace, the card copies.
+		o.readOnly, o.over = true, r.overText()
+		if o.card == "" {
+			o.card = deliver.ReasonNotEditable
+		}
+	}
+	r.confirmReplace(&o)
 	return o
 }
 

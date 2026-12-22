@@ -387,7 +387,7 @@ func (r *run) listen() (string, bool) {
 			r.endFailed(&Problem{Code: ProblemInternal, Err: errors.New("the speech stream reader did not stop")}, nil)
 			return "", false
 		}
-		if r.typedOnly() {
+		if r.quietOK() {
 			return "", true
 		}
 		r.m.end(r, Cancelled, func(s *Snapshot) { s.Problem = &Problem{Code: ProblemTooShort} }, nil)
@@ -502,7 +502,7 @@ func (r *run) listen() (string, bool) {
 			r.endFailed(&Problem{Code: ProblemInternal, Err: errors.New("the speech stream reader did not stop")}, nil)
 			return "", false
 		}
-		if silent && r.typedOnly() {
+		if silent && r.quietOK() {
 			return "", true
 		}
 		if silent {
@@ -521,7 +521,7 @@ func (r *run) listen() (string, bool) {
 			return "", false
 		}
 		upload, speech := r.prepare(pcm)
-		if !speech && r.typedOnly() {
+		if !speech && r.quietOK() {
 			return "", true
 		}
 		if !speech {
@@ -566,7 +566,7 @@ func (r *run) listen() (string, bool) {
 	raw, _ := withoutEndWord(strings.TrimSpace(r.inScript(res.Text, res.Lang)), word)
 	r.logf("info", "recognised %s in %v", r.logText(raw), asrTime.Round(time.Millisecond))
 	r.m.update(r, func(s *Snapshot) { s.Raw, s.Timings.ASR = raw, asrTime })
-	if raw == "" && r.typedOnly() {
+	if raw == "" && r.quietOK() {
 		return "", true
 	}
 	if raw == "" {

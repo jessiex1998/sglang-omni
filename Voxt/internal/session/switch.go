@@ -73,7 +73,9 @@ func (m *Manager) Switch(id string, kind Kind) bool {
 	if kind == store.KindTranslate {
 		r.target = TranslateTarget(r.settings, m.cfg.Locale(), r.req.TargetLanguage)
 	}
-	read := kind == store.KindRewrite && r.selDone == nil && r.canSelectFor(kind)
+	// Rewrite, and Translate (which translates it when nothing is said),
+	// read the selection, once.
+	read := (kind == store.KindRewrite || kind == store.KindTranslate) && r.selDone == nil && r.canSelectFor(kind)
 	var done chan string
 	var listened chan struct{}
 	if read {

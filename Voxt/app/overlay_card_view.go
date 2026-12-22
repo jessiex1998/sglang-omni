@@ -203,7 +203,11 @@ func cardHeader(context *ui.Context, card *sessionCardViewState, top bool, actio
 // card's header, and the Rewrite card's).
 func cardInsertCopy(context *ui.Context, card *sessionCardViewState, actions sessionOverlayActions) {
 	{
-		if cardIconButton(context.Key("ov-card-insert"), i18n.T("Insert"), card.InsertTooltip, icons.Pen, card.CanInsert) {
+		insert := i18n.T("Insert")
+		if card.Replace {
+			insert = i18n.T("Replace")
+		}
+		if cardIconButton(context.Key("ov-card-insert"), insert, card.InsertTooltip, icons.Pen, card.CanInsert) {
 			actions.insertAnswer()
 		}
 		copyIcon, copyLabel, copyTip := icons.Copy, i18n.T("Copy"), card.CopyTooltip

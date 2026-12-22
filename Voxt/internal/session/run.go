@@ -40,6 +40,15 @@ type run struct {
 	// channel that tells it the recording ended; nil: none (guarded by m.mu).
 	selDone  chan string
 	listened chan struct{}
+	// startFocus is the focused element read as the session started, done
+	// once it was read (target.go); nil: not read.
+	startFocus *proto.FocusResult
+	focusDone  chan struct{}
+	// over is the selected text the result goes over (Snapshot.Over);
+	// overSelection: Translate's speech goes over the selection a Switch
+	// found (write). Both guarded by m.mu.
+	over          string
+	overSelection bool
 
 	ctx       context.Context // the session's: cancelled by Cancel and at the end
 	cancel    context.CancelFunc
@@ -267,6 +276,7 @@ func (r *run) main() {
 		return
 	}
 	r.logf("info", "start %s in %s", kind, r.req.Target.BundleID)
+	r.readStartFocus()
 	// Rewrite's window picture waits for the clipboard's: the copied
 	// picture wins, and a picture that will not be sent is never taken.
 	if kind != store.KindRewrite {
@@ -367,7 +377,21 @@ func (r *run) main() {
 			r.transcribe(text)
 		}
 	case store.KindTranslate:
-		r.write(text, "")
+		switch {
+		case kind == r.req.Kind || sel == "" && strings.TrimSpace(text) != "":
+			r.write(text, "")
+		case sel == "":
+			// Switched to Translate, nothing said, nothing selected.
+			r.finish(Done, &Problem{Code: ProblemNoSpeech}, "", finishOpts{})
+		case strings.TrimSpace(text) == "":
+			r.write("", sel) // nothing said: the selection, as Translate's shortcut
+		default:
+			// The words said are translated, to go over the selection.
+			r.m.mu.Lock()
+			r.over, r.overSelection = sel, true
+			r.m.mu.Unlock()
+			r.write(text, "")
+		}
 	case store.KindRewrite:
 		r.write(text, sel)
 	}
@@ -380,6 +404,11 @@ func (r *run) main() {
 type finishOpts struct {
 	card    deliver.Reason
 	replace bool
+	over    string // the text replace goes over, for the card's quote ("": unknown)
+	// overAt is where that selection was (nil: unknown); readOnly: the
+	// selection takes no text, the card's main action is Copy.
+	overAt   *proto.TextRange
+	readOnly bool
 }
 
 // finish delivers result (unless it is a try, a task or empty; a note's is
@@ -399,7 +428,9 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		noted = true
 	case o.card != "":
 		dres.Reason = o.card
-		r.m.update(r, func(s *Snapshot) { s.Result, s.Card = result, true })
+		r.m.update(r, func(s *Snapshot) {
+			s.Result, s.Card, s.Replace, s.Over, s.OverAt, s.ReadOnly = result, true, o.replace, o.over, o.overAt, o.readOnly
+		})
 	default:
 		if r.kindNow() == store.KindTranscribe {
 			if !r.m.beginTranscribeDelivery(r, result) {
@@ -414,7 +445,7 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		press := r.press(o.replace) // app enhancement's auto key
 		ctx, cancel := context.WithTimeout(context.Background(), cfg.DeliverTime)
 		dres = deliver.Insert(ctx, cfg.Text, deliver.Request{Text: result, Target: r.req.Target, Press: press, Self: cfg.Self, Activate: cfg.Activate,
-			Replace: o.replace, VerifyMS: deliver.DefaultVerifyMS, Stop: r.ctx, KeepClipboard: r.settings.General.CopyResult})
+			Replace: o.replace, Over: o.overAt, VerifyMS: deliver.DefaultVerifyMS, Stop: r.ctx, KeepClipboard: r.settings.General.CopyResult})
 		cancel()
 		if r.cancelled.Load() && errors.Is(dres.Err, context.Canceled) {
 			// Cancelled before the paste was sent: nothing went in.

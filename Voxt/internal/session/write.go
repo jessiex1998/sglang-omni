@@ -178,7 +178,12 @@ func (r *run) write(raw, selection string) {
 	// which inserts it (or replaces the selection) when asked and, for
 	// Rewrite, takes follow-ups; off, it goes in at once. A follow-up stays
 	// in the card, where its conversation is.
-	o := finishOpts{replace: selection != ""}
+	r.m.mu.Lock()
+	o := finishOpts{replace: selection != "" || r.overSelection, over: cmp.Or(selection, r.over)}
+	r.m.mu.Unlock()
+	if o.replace {
+		o.overAt = r.startRange()
+	}
 	if r.settings.Features.ShowsCard(string(kind)) {
 		o.card = deliver.ReasonCard
 	}
@@ -201,16 +206,34 @@ func (r *run) write(raw, selection string) {
 	})
 
 	// Can it replace the selection? If not, the answer streams into the
-	// card at once. Other answers go where the user is typing when they
-	// are ready (finish): the user may still switch apps meanwhile.
-	if o.card == "" && o.replace && !r.req.Try {
+	// card at once, as one to insert. A translation that can replace it
+	// waits in the card for Replace (confirmReplace). Other answers go
+	// where the user is typing when they are ready (finish): the user may
+	// still switch apps meanwhile. The card's Replace checks again when
+	// it is pressed.
+	// A voice session checks with the card on too: a selection that takes
+	// no text makes Copy the card's main action. A run again from the card
+	// keeps what its first run found (VoxtNew is in front then).
+	if o.replace && !r.req.Try && (o.card == "" || r.req.Text == nil) {
 		ctx, cancel := context.WithTimeout(r.ctx, cfg.DeliverTime)
 		res := deliver.Check(ctx, cfg.Text, deliver.Request{Text: "-", Target: r.req.Target, Self: cfg.Self, Replace: true})
 		cancel()
-		if res.Reason != deliver.ReasonNone && r.ctx.Err() == nil {
+		switch {
+		case res.Reason == deliver.ReasonNone || r.ctx.Err() != nil:
+		case res.Reason == deliver.ReasonNotEditable:
+			o.replace, o.readOnly = false, true
+			if o.card == "" {
+				o.card = res.Reason
+				r.m.update(r, func(s *Snapshot) { s.Card, s.Delivery = true, res.Reason })
+			}
+		case o.card == "":
 			r.logf("info", "the answer goes to the card: %s", res.Reason)
-			o.card = res.Reason
+			o.card, o.replace = res.Reason, false
 			r.m.update(r, func(s *Snapshot) { s.Card, s.Delivery = true, res.Reason })
+		}
+		r.confirmReplace(&o)
+		if o.card == deliver.ReasonReplace {
+			r.m.update(r, func(s *Snapshot) { s.Card, s.Delivery = true, deliver.ReasonReplace })
 		}
 	}
 

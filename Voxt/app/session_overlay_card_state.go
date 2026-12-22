@@ -42,6 +42,7 @@ type sessionCardViewState struct {
 	ThinkingLabel  string                 `json:"thinking_label,omitempty"`
 	FollowTooltip  string                 `json:"follow_tooltip,omitempty"`
 	InsertTooltip  string                 `json:"insert_tooltip,omitempty"`
+	Replace        bool                   `json:"replace,omitempty"` // Insert replaces the selection: its label says so
 	CopyTooltip    string                 `json:"copy_tooltip,omitempty"`
 	Attachment     string                 `json:"attachment,omitempty"`
 	ThumbnailCount int                    `json:"thumbnail_count,omitempty"`
@@ -203,6 +204,7 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		Busy: input.Own, Conversation: card.conversation || follow || input.Chat, Failed: card.problem != nil,
 		Copied: card.copied, CanCopy: card.text != "",
 		CanInsert:   card.problem == nil && card.text != "" && !input.Own,
+		Replace:     card.replace,
 		CanLanguage: card.kind == store.KindTranslate && card.problem == nil && !snapshot.State.Live(),
 		CanFollowUp: input.CanFollowUp, CanStop: follow && snapshot.State == session.Recording,
 		CanStopAnswer: follow && snapshot.CanStop(), CanRetry: card.problem != nil && !snapshot.State.Live(),
@@ -244,8 +246,14 @@ func buildSessionCardViewState(translator *i18n.Translator, input sessionCardPro
 		target := cmpOr(state.TargetName, translator.T("the app"))
 		state.InsertTooltip = translator.T("Insert into %s", target)
 		state.CopyTooltip = translator.T("Copy")
-		if input.InsertKey {
+		if input.InsertKey && !card.readOnly { // over a read-only selection r copies
 			state.InsertTooltip = translator.T("Insert into %s (R)", target)
+		}
+		if card.replace {
+			state.InsertTooltip = translator.T("Replace the selection in %s", target)
+			if input.InsertKey {
+				state.InsertTooltip = translator.T("Replace the selection in %s (R)", target)
+			}
 		}
 		if input.CopyKey {
 			state.CopyTooltip = translator.T("Copy (C)")

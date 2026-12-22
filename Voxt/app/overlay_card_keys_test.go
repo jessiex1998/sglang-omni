@@ -414,3 +414,17 @@ func TestCoveredCardLeavesItsKeysUnbound(t *testing.T) {
 		t.Error("unbound with the card on top under the pointer")
 	}
 }
+
+// TestAnswerCardKeysReadOnlySelection: over text selected where none can
+// be typed (a page), the card's main action is Copy: r copies, nothing is
+// pasted, and the card stays.
+func TestAnswerCardKeysReadOnlySelection(t *testing.T) {
+	a, fs, copied, pasted := newAnswerKeyTest(t)
+	snap(a, session.Snapshot{ID: "ro", State: session.Recording})
+	snap(a, session.Snapshot{ID: "ro", State: session.Done, Result: "早上好", Card: true, Delivery: deliver.ReasonNotEditable, ReadOnly: true, Over: "Good morning"})
+	_, insertID := configuredCardKeys(fs)
+	fireAnswerKey(a, insertID)
+	if len(*copied) != 1 || (*copied)[0] != "早上好" || len(*pasted) != 0 || !a.answer.open {
+		t.Errorf("r over a read-only selection: copied %v, pasted %v, card open %v", *copied, *pasted, a.answer.open)
+	}
+}

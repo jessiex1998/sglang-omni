@@ -245,6 +245,16 @@ type Snapshot struct {
 	Inserted bool
 	Card     bool
 	Delivery deliver.Reason
+	// Replace: the card's result goes over the text selected in an
+	// editable field when the session started (its Insert says Replace);
+	// Over is that text when it was read, for the card's quote.
+	// OverAt is where that selection was in the field (nil: unknown):
+	// Replace checks it is still there. ReadOnly: text was selected where
+	// none can be typed (a page): the card's main action is Copy.
+	Replace  bool
+	Over     string
+	OverAt   *proto.TextRange
+	ReadOnly bool
 	// ImageHint says which picture went to the language model
 	// ("window", "clipboard", "box"; "" for none), so the answer card
 	// can say so.

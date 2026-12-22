@@ -105,9 +105,6 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if a.pressDuringSelection(e) { // dictionary_selection.go
-		return
-	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
 		a.panelFold()
 		return
@@ -167,8 +164,12 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			if a.answer.open && a.answer.text != "" && !sessionCardRedoWriting(a.sessionCardProjectionInput()) {
 				a.copyAnswer()
 			}
-		case hotkey.CardInsert: // the card's r: what its Insert does
+		case hotkey.CardInsert: // the card's r: what its Insert does; Copy over a read-only selection
 			if a.answer.open && a.answer.problem == nil && a.answer.text != "" && !a.cardSessionLive() {
+				if a.answer.readOnly {
+					a.copyAnswer()
+					break
+				}
 				a.insertAnswer()
 			}
 		}
@@ -251,10 +252,6 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			req.Try = true
 			id, n := a.startSessionID(req)
 			a.tryStarted(place, kind, id, n)
-			return
-		}
-		if kind == store.KindTranscribe {
-			a.transcribeOrAddSelection(req) // dictionary_selection.go: a few words selected go to the dictionary
 			return
 		}
 		if kind == store.KindRewrite {
